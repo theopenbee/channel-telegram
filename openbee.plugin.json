@@ -4,6 +4,7 @@
   "name": { "en": "Telegram", "zh": "Telegram" },
   "description": { "en": "Telegram bot channel", "zh": "Telegram 机器人渠道" },
   "command": ["node", "dist/index.js"],
+  "icon": "icon.svg",
   "config": [
     {
       "key": "token",
