@@ -34,6 +34,7 @@ export interface MessageEntity {
   url?: string;
   language?: string;
   custom_emoji_id?: string;
+  user?: User;
 }
 
 export interface Message {
@@ -46,6 +47,9 @@ export interface Message {
   text?: string;
   entities?: MessageEntity[];
   caption?: string;
+  caption_entities?: MessageEntity[];
+  reply_to_message?: Message;
+  forum_topic_created?: unknown;
   photo?: PhotoSize[];
   document?: NamedFile;
   audio?: NamedFile;

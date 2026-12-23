@@ -8,9 +8,11 @@ import { ButtonStore, buttonIndex, expiredText, inlineKeyboard, notOwnerText, sc
 import { COMMAND_LANGUAGES, botCommands, stripCommandTarget } from "./commands.js";
 import {
   TELEGRAM_MESSAGE_LIMIT,
+  addressedToBot,
   encodeRaw,
   extension,
   incomingFile,
+  isGroupChat,
   parseAuthCommand,
   sendMethodFor,
   senderName,
@@ -37,6 +39,7 @@ interface TelegramConfig {
   authCode: string;
   maxMediaSize: number;
   apiBaseUrl: string;
+  observeGroups: boolean;
 }
 
 function readConfig(raw: Record<string, unknown>): TelegramConfig {
@@ -45,7 +48,8 @@ function readConfig(raw: Record<string, unknown>): TelegramConfig {
   const authCode = typeof raw.auth_code === "string" ? raw.auth_code.trim() : "";
   const maxMediaSize = typeof raw.max_media_size === "number" && raw.max_media_size > 0 ? raw.max_media_size : DEFAULT_MAX_MEDIA_SIZE;
   const apiBaseUrl = typeof raw.api_base_url === "string" && raw.api_base_url.trim() ? raw.api_base_url.trim() : DEFAULT_API_BASE_URL;
-  return { token, authCode, maxMediaSize, apiBaseUrl };
+  const observeGroups = raw.observe_groups === true;
+  return { token, authCode, maxMediaSize, apiBaseUrl, observeGroups };
 }
 
 function isTokenRejected(err: unknown): boolean {
@@ -62,6 +66,7 @@ export function createTelegramChannel(): ChannelDefinition {
   let auth: AuthStore | undefined;
   let buttons: ButtonStore | undefined;
   let username = "";
+  let botId = 0;
 
   const reply = async (ctx: ChannelContext, m: Message, text: string) => {
     try {
@@ -130,6 +135,29 @@ export function createTelegramChannel(): ChannelDefinition {
     }
   };
 
+  const observe = (ctx: ChannelContext, update: Update, m: Message, from: User) => {
+    if (from.is_bot) return;
+    const text = m.text ?? m.caption ?? "";
+    const incoming = incomingFile(m);
+    const attachments: Attachment[] = incoming ? [{ type: incoming.type, path: "", name: incoming.name }] : [];
+    if (!text && attachments.length === 0) return;
+    const threadId = topicThreadId(m);
+    const context: Record<string, unknown> = { chat_type: m.chat.type };
+    if (from.username) context.sender_username = from.username;
+    if (threadId) context.message_thread_id = threadId;
+    ctx.observe({
+      chat_id: String(m.chat.id),
+      chat_name: m.chat.title,
+      sender_id: String(from.id),
+      sender_name: senderName(m),
+      message_id: `${update.update_id}:${m.message_id}`,
+      text,
+      attachments,
+      context,
+      time: m.date * 1000,
+    });
+  };
+
   const handleMessage = async (ctx: ChannelContext, update: Update, m: Message, signal: AbortSignal) => {
     if (m.migrate_to_chat_id) {
       ctx.migrateChat(String(m.chat.id), String(m.migrate_to_chat_id));
@@ -141,6 +169,10 @@ export function createTelegramChannel(): ChannelDefinition {
     }
     const from = m.from;
     if (!from) return;
+    if (cfg.observeGroups && isGroupChat(m) && !addressedToBot(m, { id: botId, username })) {
+      observe(ctx, update, m, from);
+      return;
+    }
     if (await handleAuth(ctx, m, from)) return;
 
     const threadId = topicThreadId(m);
@@ -338,6 +370,7 @@ export function createTelegramChannel(): ChannelDefinition {
         throw err;
       }
       username = me.username ?? "";
+      botId = me.id;
       const openedButtons = await ButtonStore.open(ctx.dataDir);
       buttons = openedButtons.store;
       if (openedButtons.problem) ctx.log.error("cannot read stored buttons, starting with none", { error: openedButtons.problem });

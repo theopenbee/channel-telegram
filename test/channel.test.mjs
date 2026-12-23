@@ -32,6 +32,7 @@ function startPlugin(home) {
   return {
     child,
     exited,
+    messages,
     stderr: () => stderr,
     waitFor(match, ms = 5000) {
       const found = messages.find(match);
@@ -503,4 +504,130 @@ test("stored buttons still work after a restart", async (t) => {
   click(tg, 80, messageId, user, "ob:0");
   const inbound = await p.waitFor((m) => m.method === "inbound" && m.params.message_id === `button:789:${messageId}`);
   assert.equal(inbound.params.text, "/clear");
+});
+
+const botUser = { id: 42, is_bot: true, first_name: "Bot", username: "test_bot" };
+const otherBot = { id: 7, is_bot: true, first_name: "Helper", username: "helper_bot" };
+
+test("with observe_groups off every group message is dispatched", async (t) => {
+  const tg = await startFakeTelegram();
+  t.after(() => tg.close());
+  const { p } = await initialized(t, tg);
+  tg.push({ update_id: 90, message: { message_id: 1, date: 1, chat: group, from: user, text: "we should ship on friday" } });
+  const inbound = await p.waitFor((m) => m.method === "inbound" && m.params.message_id === "90:1");
+  assert.equal(inbound.params.text, "we should ship on friday");
+  await tg.waitFor((c) => c.method === "sendChatAction");
+  const res = await p.request("send", { session_key: "telegram:1:1", chat_id: "1", session_scope: "1", proactive: true, content: "x" });
+  assert.ok(res.result);
+  assert.equal(p.messages.filter((m) => m.method === "observe").length, 0);
+});
+
+test("with observe_groups on group messages not addressed to the bot are observed", async (t) => {
+  const tg = await startFakeTelegram();
+  t.after(() => tg.close());
+  const { p } = await initialized(t, tg, { observe_groups: true, auth_code: "s3cret" });
+  tg.files.set("files/pic", Buffer.from("JPG"));
+  tg.push({
+    update_id: 100,
+    message: { message_id: 1, message_thread_id: 5, is_topic_message: true, date: 1761300000, chat: group, from: user, text: "we should ship on friday" },
+  });
+  tg.push({
+    update_id: 101,
+    message: { message_id: 2, date: 1761300001, chat: group, from: user, caption: "look", photo: [{ file_id: "pic", width: 1, height: 1 }] },
+  });
+  tg.push({ update_id: 102, message: { message_id: 3, date: 1761300002, chat: group, from: otherBot, text: "beep" } });
+  tg.push({
+    update_id: 103,
+    message: { message_id: 4, date: 1761300003, chat: group, from: user, text: "hi @someone", entities: [{ type: "mention", offset: 3, length: 8 }] },
+  });
+  tg.push({ update_id: 104, message: { message_id: 5, date: 1761300004, chat: group, from: user, text: "/auth s3cret" } });
+  tg.push({
+    update_id: 105,
+    message: { message_id: 6, date: 1761300005, chat: group, from: user, text: "@test_bot ship it?", entities: [{ type: "mention", offset: 0, length: 9 }] },
+  });
+
+  const addressed = await p.waitFor((m) => m.method === "inbound" && m.params.message_id === "105:6");
+  assert.equal(addressed.params.text, "@test_bot ship it?");
+  await tg.waitFor((c) => c.method === "sendChatAction");
+  const observed = p.messages.filter((m) => m.method === "observe").map((m) => m.params);
+  assert.deepEqual(observed, [
+    {
+      chat_id: "-100456",
+      chat_name: "Team",
+      sender_id: "789",
+      sender_name: "Ada L",
+      message_id: "100:1",
+      text: "we should ship on friday",
+      attachments: [],
+      context: { chat_type: "supergroup", sender_username: "ada", message_thread_id: 5 },
+      time: 1761300000000,
+    },
+    {
+      chat_id: "-100456",
+      chat_name: "Team",
+      sender_id: "789",
+      sender_name: "Ada L",
+      message_id: "101:2",
+      text: "look",
+      attachments: [{ type: "image", path: "", name: "photo.jpg" }],
+      context: { chat_type: "supergroup", sender_username: "ada" },
+      time: 1761300001000,
+    },
+    {
+      chat_id: "-100456",
+      chat_name: "Team",
+      sender_id: "789",
+      sender_name: "Ada L",
+      message_id: "103:4",
+      text: "hi @someone",
+      attachments: [],
+      context: { chat_type: "supergroup", sender_username: "ada" },
+      time: 1761300003000,
+    },
+  ]);
+  assert.deepEqual(
+    p.messages.filter((m) => m.method === "inbound").map((m) => m.params.message_id),
+    ["105:6"],
+  );
+  assert.deepEqual(
+    tg.calls.filter((c) => c.method === "sendMessage").map((c) => c.body.text),
+    ["✅ Authorization successful."],
+  );
+  assert.equal(tg.calls.filter((c) => c.method === "getFile").length, 0);
+  assert.equal(tg.fileRequests.length, 0);
+  assert.deepEqual(
+    tg.calls.filter((c) => c.method === "sendChatAction").map((c) => c.body),
+    [{ chat_id: -100456, action: "typing" }],
+  );
+});
+
+test("with observe_groups on messages addressed to the bot and private chats are dispatched", async (t) => {
+  const tg = await startFakeTelegram();
+  t.after(() => tg.close());
+  const { p } = await initialized(t, tg, { observe_groups: true });
+  tg.files.set("files/doc", Buffer.from("text"));
+  const send = (update_id, message) => tg.push({ update_id, message: { message_id: 1, date: 1, chat: group, from: user, ...message } });
+  send(110, { text: "hey @Test_Bot", entities: [{ type: "mention", offset: 4, length: 9 }] });
+  send(111, { text: "hey Bot", entities: [{ type: "text_mention", offset: 4, length: 3, user: botUser }] });
+  send(112, { text: "agreed", reply_to_message: { message_id: 9, date: 1, chat: group, from: botUser, text: "done" } });
+  send(113, { text: "/status" });
+  send(114, { caption: "@test_bot what is this", caption_entities: [{ type: "mention", offset: 0, length: 9 }], document: { file_id: "doc", file_name: "a.txt" } });
+  send(115, { text: "@test_botty hi", entities: [{ type: "mention", offset: 0, length: 11 }] });
+  send(116, {
+    text: "in topic",
+    message_thread_id: 9,
+    is_topic_message: true,
+    reply_to_message: { message_id: 9, date: 1, chat: group, from: botUser, forum_topic_created: { name: "Topic" } },
+  });
+  tg.push({ update_id: 117, message: { message_id: 1, date: 1, chat: { id: 789, type: "private" }, from: user, text: "just chatting" } });
+
+  await p.waitFor((m) => m.method === "inbound" && m.params.message_id === "117:1");
+  assert.deepEqual(
+    p.messages.filter((m) => m.method === "inbound").map((m) => m.params.message_id),
+    ["110:1", "111:1", "112:1", "113:1", "114:1", "117:1"],
+  );
+  assert.deepEqual(
+    p.messages.filter((m) => m.method === "observe").map((m) => m.params.message_id),
+    ["115:1", "116:1"],
+  );
 });

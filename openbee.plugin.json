@@ -21,6 +21,13 @@
       "help": { "en": "Users must send /auth <code> before using the bot; leave empty to allow everyone", "zh": "用户需发送 /auth <code> 才能使用 bot；留空则不限制" }
     },
     {
+      "key": "observe_groups",
+      "type": "bool",
+      "default": false,
+      "label": { "en": "Observe group messages", "zh": "旁听群消息" },
+      "help": { "en": "Record group messages that don't address the bot so a watcher worker can digest them. Tell the group first.", "zh": "记录群里没有 @机器人 的消息，供 watcher 员工定期消化。开启前请告知群成员。" }
+    },
+    {
       "key": "max_media_size",
       "type": "int",
       "default": 52428800,

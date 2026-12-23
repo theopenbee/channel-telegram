@@ -1,6 +1,6 @@
 import type { AttachmentType } from "@theopenbee/channel-sdk";
 
-import type { FileRef, Message } from "./types.js";
+import type { FileRef, Message, User } from "./types.js";
 
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
 
@@ -142,4 +142,22 @@ export function parseAuthCommand(text: string | undefined): { code?: string } | 
 
 export function senderName(m: Message): string {
   return [m.from?.first_name, m.from?.last_name].filter(Boolean).join(" ");
+}
+
+export function isGroupChat(m: Message): boolean {
+  return m.chat.type === "group" || m.chat.type === "supergroup";
+}
+
+export function addressedToBot(m: Message, bot: Pick<User, "id" | "username">): boolean {
+  const text = m.text ?? m.caption ?? "";
+  if (text.startsWith("/")) return true;
+  const replied = m.reply_to_message;
+  if (replied && !replied.forum_topic_created && replied.from?.id === bot.id) return true;
+  const handle = bot.username ? "@" + bot.username.toLowerCase() : "";
+  const entities = (m.text !== undefined ? m.entities : m.caption_entities) ?? [];
+  return entities.some(
+    (e) =>
+      (e.type === "text_mention" && e.user?.id === bot.id) ||
+      (e.type === "mention" && handle !== "" && text.slice(e.offset, e.offset + e.length).toLowerCase() === handle),
+  );
 }
