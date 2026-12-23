@@ -224,7 +224,31 @@ test("proactive send targets the session topic without quoting", async (t) => {
     content: "scheduled result",
   });
   const sent = tg.calls.find((c) => c.method === "sendMessage");
-  assert.deepEqual(sent.body, { chat_id: -100456, message_thread_id: 5, text: "scheduled result" });
+  assert.deepEqual(sent.body, { chat_id: -100456, message_thread_id: 5, text: "scheduled result", parse_mode: "HTML" });
+});
+
+test("markdown is sent as Telegram HTML", async (t) => {
+  const tg = await startFakeTelegram();
+  t.after(() => tg.close());
+  const { p } = await initialized(t, tg);
+  await p.request("send", { session_key: "telegram:1:1", chat_id: "1", session_scope: "1", proactive: true, content: "**Done** <3\n- [x] tag" });
+  const sent = tg.calls.find((c) => c.method === "sendMessage");
+  assert.equal(sent.body.parse_mode, "HTML");
+  assert.equal(sent.body.text, "<b>Done</b> &lt;3\n☑ tag");
+});
+
+test("text Telegram cannot parse is resent as plain text", async (t) => {
+  const tg = await startFakeTelegram({
+    sendMessage: (call) =>
+      call.body.parse_mode ? { ok: false, error_code: 400, description: "Bad Request: can't parse entities: unexpected end tag" } : undefined,
+  });
+  t.after(() => tg.close());
+  const { p } = await initialized(t, tg);
+  const res = await p.request("send", { session_key: "telegram:1:1", chat_id: "1", session_scope: "1", proactive: true, content: "**a *b** c*" });
+  assert.ok(res.result.platform_message_id);
+  const sends = tg.calls.filter((c) => c.method === "sendMessage");
+  assert.equal(sends.length, 2);
+  assert.deepEqual(sends[1].body, { chat_id: 1, text: "**a *b** c*" });
 });
 
 test("send follows a group migrated to a supergroup", async (t) => {
@@ -362,10 +386,10 @@ async function sendWithButtons(p, content = "Clear the session?", buttons = clea
   return Number(res.result.platform_message_id);
 }
 
-function click(tg, updateId, messageId, from, data, text = "Clear the session?") {
+function click(tg, updateId, messageId, from, data, text = "Clear the session?", entities) {
   tg.push({
     update_id: updateId,
-    callback_query: { id: `cq${updateId}`, from, data, message: { message_id: messageId, date: 1, chat: privateChat, text } },
+    callback_query: { id: `cq${updateId}`, from, data, message: { message_id: messageId, date: 1, chat: privateChat, text, entities } },
   });
 }
 
@@ -425,6 +449,17 @@ test("a click by the session owner sends the button text and closes the buttons"
   const edit = await tg.waitFor((c) => c.method === "editMessageText");
   assert.deepEqual(edit.body, { chat_id: 789, message_id: messageId, text: "Clear the session?\n\n✓ Selected: Cancel" });
   assert.deepEqual(JSON.parse(readFileSync(join(dirs.dataDir, "buttons.json"), "utf8")), {});
+});
+
+test("a chosen button keeps the message formatting", async (t) => {
+  const tg = await startFakeTelegram();
+  t.after(() => tg.close());
+  const { p } = await initialized(t, tg);
+  const messageId = await sendWithButtons(p, "**Clear** the session?");
+  const entities = [{ type: "bold", offset: 0, length: 5 }];
+  click(tg, 55, messageId, user, "ob:0", "Clear the session?", entities);
+  const edit = await tg.waitFor((c) => c.method === "editMessageText");
+  assert.deepEqual(edit.body.entities, entities);
 });
 
 test("clicks by someone else are refused", async (t) => {

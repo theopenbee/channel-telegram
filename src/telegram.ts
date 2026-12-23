@@ -8,7 +8,6 @@ import { ButtonStore, buttonIndex, expiredText, inlineKeyboard, notOwnerText, sc
 import { COMMAND_LANGUAGES, botCommands, stripCommandTarget } from "./commands.js";
 import {
   TELEGRAM_MESSAGE_LIMIT,
-  chunkText,
   encodeRaw,
   extension,
   incomingFile,
@@ -22,6 +21,7 @@ import {
   uploadField,
   type Target,
 } from "./helpers.js";
+import { telegramChunks, type TextChunk } from "./markdown.js";
 import type { CallbackQuery, Message, TelegramFile, Update, User, WebhookInfo } from "./types.js";
 
 const DEFAULT_MAX_MEDIA_SIZE = 50 * 1024 * 1024;
@@ -179,7 +179,7 @@ export function createTelegramChannel(): ChannelDefinition {
     const text = note && m.text ? `${m.text}\n\n${note}` : undefined;
     try {
       if (text && text.length <= TELEGRAM_MESSAGE_LIMIT) {
-        await api!.call("editMessageText", { chat_id: m.chat.id, message_id: m.message_id, text });
+        await api!.call("editMessageText", { chat_id: m.chat.id, message_id: m.message_id, text, entities: m.entities });
       } else {
         await api!.call("editMessageReplyMarkup", { chat_id: m.chat.id, message_id: m.message_id, reply_markup: { inline_keyboard: [] } });
       }
@@ -282,23 +282,33 @@ export function createTelegramChannel(): ChannelDefinition {
     }
   };
 
+  const sendText = async (ctx: ChannelContext, params: Record<string, unknown>, chunk: TextChunk, signal: AbortSignal): Promise<Message> => {
+    try {
+      return await api!.call<Message>("sendMessage", { ...params, text: chunk.html, parse_mode: "HTML" }, signal);
+    } catch (err) {
+      if (!(err instanceof TelegramError) || err.code !== 400 || !/can't parse entities/i.test(err.description)) throw err;
+      ctx.log.warn("formatted text rejected, sending plain text", { error: err.description });
+      return api!.call<Message>("sendMessage", { ...params, text: chunk.plain }, signal);
+    }
+  };
+
   const deliver = async (ctx: ChannelContext, msg: SendRequest, target: Target, signal: AbortSignal): Promise<Message | undefined> => {
     let replyTo = target.replyTo;
     let last: Message | undefined;
-    const chunks = chunkText(msg.content ?? "");
+    const chunks = telegramChunks(msg.content ?? "");
     const withButtons = msg.buttons?.length && buttons ? msg.buttons : undefined;
     for (const [i, chunk] of chunks.entries()) {
       if (signal.aborted) throw new Error("send cancelled");
       const keyboard = withButtons && i === chunks.length - 1 ? { inline_keyboard: inlineKeyboard(withButtons) } : undefined;
-      last = await api!.call<Message>(
-        "sendMessage",
+      last = await sendText(
+        ctx,
         {
           chat_id: target.chatId,
           message_thread_id: target.threadId,
-          text: chunk,
           reply_parameters: replyTo ? { message_id: replyTo, allow_sending_without_reply: true } : undefined,
           reply_markup: keyboard,
         },
+        chunk,
         signal,
       );
       replyTo = undefined;

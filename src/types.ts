@@ -27,6 +27,15 @@ export interface NamedFile extends FileRef {
   mime_type?: string;
 }
 
+export interface MessageEntity {
+  type: string;
+  offset: number;
+  length: number;
+  url?: string;
+  language?: string;
+  custom_emoji_id?: string;
+}
+
 export interface Message {
   message_id: number;
   message_thread_id?: number;
@@ -35,6 +44,7 @@ export interface Message {
   chat: Chat;
   from?: User;
   text?: string;
+  entities?: MessageEntity[];
   caption?: string;
   photo?: PhotoSize[];
   document?: NamedFile;
